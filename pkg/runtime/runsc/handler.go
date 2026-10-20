@@ -128,6 +128,10 @@ func (r *Handler) Start(ctx context.Context, config runtimecore.StartConfig) err
 		return fmt.Errorf("network is required")
 	}
 
+	config, _, err := r.prepareFileBackedTmpfs(config)
+	if err != nil {
+		return err
+	}
 	rootOverlay, rootOverlaySize, err := r.resolveRootOverlay(config.WritableLayerLimitBytes)
 	if err != nil {
 		return err
@@ -212,6 +216,17 @@ func (r *Handler) Restore(
 	if config.Network == nil {
 		return fmt.Errorf("network is required")
 	}
+	config, filestoreCheckpoint, err := r.prepareFileBackedTmpfs(config)
+	if err != nil {
+		return err
+	}
+	var filestoreAdoptDir string
+	if filestoreCheckpoint {
+		filestoreAdoptDir = filepath.Join(config.CheckpointDir, "filestores")
+		if _, err := os.Stat(filepath.Join(filestoreAdoptDir, "filestores.json")); err != nil {
+			return fmt.Errorf("file-backed tmpfs restore requires filestore artifacts: %w", err)
+		}
+	}
 	rootOverlay, rootOverlaySize, err := r.resolveRootOverlay(
 		config.WritableLayerLimitBytes,
 	)
@@ -261,11 +276,12 @@ func (r *Handler) Restore(
 	}
 
 	startArgs := StartArgs{
-		ID:          config.ID,
-		BundleDir:   bundlePath,
-		UserStdout:  config.Stdout,
-		UserStderr:  config.Stderr,
-		RootOverlay: rootOverlay,
+		FilestoreAdoptDir: filestoreAdoptDir,
+		ID:                config.ID,
+		BundleDir:         bundlePath,
+		UserStdout:        config.Stdout,
+		UserStderr:        config.Stderr,
+		RootOverlay:       rootOverlay,
 		Network: NetworkConfig{
 			Interface:   config.Network.Interface,
 			LinkAddress: config.Network.GuestHardwareAddr(),

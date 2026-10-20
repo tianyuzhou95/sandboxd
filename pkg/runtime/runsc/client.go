@@ -69,12 +69,13 @@ type Options struct {
 }
 
 type StartArgs struct {
-	ID          string
-	BundleDir   string
-	UserStdout  string
-	UserStderr  string
-	RootOverlay string
-	Network     NetworkConfig
+	FilestoreAdoptDir string
+	ID                string
+	BundleDir         string
+	UserStdout        string
+	UserStderr        string
+	RootOverlay       string
+	Network           NetworkConfig
 }
 
 func NewClient(binary, rootDir string) *Client {
@@ -142,6 +143,9 @@ func (c *Client) Create(ctx context.Context, args StartArgs) error {
 		rootOverlay = RootFileOverlay(c.Options.FilestoreDir, c.Options.OverlayTmpfsSize)
 	}
 	cmdArgs = append(cmdArgs, "--overlay2="+rootOverlay)
+	if args.FilestoreAdoptDir != "" {
+		cmdArgs = append(cmdArgs, "--filestore-adopt-dir="+args.FilestoreAdoptDir, "--filestore-clone-on-adopt=true")
+	}
 	cmdArgs = append(cmdArgs, "create")
 	cmdArgs = append(cmdArgs,
 		"--bundle", args.BundleDir,
@@ -291,6 +295,25 @@ func (c *Client) Checkpoint(
 	args = append(args, "--compression="+compression)
 	if leaveRunning {
 		args = append(args, "--leave-running")
+	}
+	// The opt-in is persisted in runsc state, so checkpoint still works after
+	// a sandboxd restart. Legacy sandboxes retain the ordinary save path.
+	data, stateErr := os.ReadFile(c.stateFilePath(id))
+	if stateErr != nil && !errors.Is(stateErr, os.ErrNotExist) {
+		return stateErr
+	}
+	if stateErr == nil {
+		var state struct {
+			Spec struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"spec"`
+		}
+		if err := json.Unmarshal(data, &state); err != nil {
+			return fmt.Errorf("read filestore checkpoint mode: %w", err)
+		}
+		if state.Spec.Annotations[filestoreCheckpointAnnotation] == filestoreCheckpointFormat {
+			args = append(args, "--skip-filestore-pages", "--filestore-snapshot-dir="+filepath.Join(imageDir, "filestores"))
+		}
 	}
 	args = append(args, "--image-path", imageDir, id)
 	cmd := exec.CommandContext(ctx, c.Binary, args...)
