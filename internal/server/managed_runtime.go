@@ -60,6 +60,7 @@ type extraImages struct {
 
 // This internal collection key cannot be selected via managedRuntimeProfile.
 const dindCollection = "@dind"
+const dindToolsTarget = "/__dind"
 
 func (r managedRecord) guestDir(root string) string {
 	if r.Profile == dindCollection {
@@ -82,7 +83,7 @@ func configureDinD(cfg *config.Config) {
 		cfg.ManagedRuntimeProfiles = make(map[string]config.ManagedRuntimeProfile)
 	}
 	cfg.ManagedRuntimeProfiles[dindCollection] = config.ManagedRuntimeProfile{
-		DinD: true, AllowedTenants: d.AllowedTenants, Registry: d.Registry,
+		DinD: true, ToolsDir: d.ToolsDir, AllowedTenants: d.AllowedTenants, Registry: d.Registry,
 		RegistryInsecure: d.RegistryInsecure, PullTimeout: d.PullTimeout,
 		OCIFallbackOnNydusError: d.OCIFallbackOnNydusError,
 	}
@@ -293,8 +294,18 @@ func (h *sandboxService) configureManagedRuntime(request *runtime.StartRequest, 
 	}
 	standalone := profileName == dindCollection
 	if standalone {
+		if profile.ToolsDir != "" {
+			// Only the per-request copy carries the verified bundle identity.
+			profile.ToolsDigest, err = verifyDinDTools(profile.ToolsDir, root)
+			if err != nil {
+				return nil, err
+			}
+		}
 		for _, m := range request.Mounts {
-			target := filepath.Clean(m.Target)
+			target := filepath.Clean(m.GetTarget())
+			if profile.ToolsDir != "" && (mountDestinationsOwn([]string{target}, dindToolsTarget) || strings.HasPrefix(target, dindToolsTarget+"/")) {
+				return nil, fmt.Errorf("mount conflicts with DinD tools directory")
+			}
 			if mountDestinationsOwn([]string{target}, "/opt/akernel-images") || strings.HasPrefix(target, "/opt/akernel-images/") {
 				return nil, fmt.Errorf("mount conflicts with DinD image directory")
 			}
@@ -327,6 +338,9 @@ func (h *sandboxService) configureManagedRuntime(request *runtime.StartRequest, 
 		})
 	}
 	bindReadOnly(collection, "/opt/akernel-images")
+	if standalone && profile.ToolsDir != "" {
+		bindReadOnly(profile.ToolsDir, dindToolsTarget)
+	}
 	if !standalone {
 		guest := record.guestDir(root)
 		bindReadOnly(guest, "/run/akernel-build")
